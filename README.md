@@ -9,7 +9,7 @@ The dashboard allows users to select an inverter, sensor, date range, and chart 
 - **Frontend:** React + Vite
 - **Backend:** Node.js + Express
 - **Database:** MongoDB
-- **Charts:** Interactive data visualisation
+- **Charts:** C3.js
 - **Package Manager:** npm
 
 ## Features
@@ -57,9 +57,9 @@ Update the MongoDB configuration if your MongoDB instance uses a different host,
 
 ### 3. Start the Application
 
-The application consists of a Vite development server and an Express API server.
+The application consists of a **Vite development server** and an **Express API server**.
 
-Open **two separate terminals** in the project root.
+Open **two separate terminals** in the project root directory.
 
 #### Terminal 1 — Start the Express API
 
@@ -113,21 +113,6 @@ inverter_dashboard/
 
 > The exact directory structure may vary depending on the current project implementation.
 
-## MongoDB Configuration
-
-The application uses MongoDB to store and retrieve inverter sensor data.
-
-Default configuration:
-
-```text
-MongoDB Host:      127.0.0.1
-MongoDB Port:      27017
-Database:          devicePulse
-Collection:        sensor
-API Port:          4000
-Frontend Port:     5173
-```
-
 ## Development Workflow
 
 A typical local development workflow is:
@@ -143,7 +128,7 @@ npm run server
 npm run dev
 ```
 
-Then open the Vite URL shown in the terminal.
+Then open the Vite URL displayed in the terminal.
 
 ## Production Build
 
@@ -178,17 +163,6 @@ npm run lint
 ```
 
 Resolve any reported linting issues before committing changes.
-
-## Environment Variables
-
-The following environment variables are required:
-
-| Variable | Description | Default |
-|---|---|---|
-| `MONGODB_URI` | MongoDB connection URI | `mongodb://127.0.0.1:27017` |
-| `MONGODB_DB` | MongoDB database name | `devicePulse` |
-| `MONGODB_COLLECTION` | MongoDB collection name | `sensor` |
-| `PORT` | Express API port | `4000` |
 
 ## Notes
 

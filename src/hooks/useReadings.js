@@ -58,6 +58,7 @@ export function useDeviceSensors(deviceId, refreshKey) {
   return {
     status: deriveStatus(requestKey, result),
     sensors: result.key === requestKey ? (result.sensors ?? SENSORS) : SENSORS,
+    error: result.key === requestKey ? result.error : null,
   }
 }
 

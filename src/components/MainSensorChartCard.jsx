@@ -2,13 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import c3 from 'c3'
 import 'c3/c3.css'
 import { MAX_CHART_POINTS } from '../config/sensors'
-import { useMultiSensorSeries } from '../hooks/useReadings'
+import { useDeviceSensors, useMultiSensorSeries } from '../hooks/useReadings'
 import { toRangeIso } from '../utils/dateRange'
 import { formatMeasurement } from '../utils/format'
 
 const TICK_FORMAT = '%m-%d %H:%M'
+const COMPARISON_COLORS = ['#db2777', '#ea580c', '#0891b2', '#4f46e5', '#65a30d', '#9333ea', '#0f766e', '#b45309']
 
 function getSeriesLabel(sensor) {
+  if (sensor.displayName) return sensor.displayName
   return sensor.title && sensor.title !== sensor.code ? `${sensor.code} – ${sensor.title}` : sensor.code
 }
 
@@ -27,14 +29,14 @@ function buildChartPayload(nonEmptySeries, scaleMode) {
       Math.abs(summary?.max ?? 0),
       Math.abs(summary?.min ?? 0),
     )
-    return { code: sensor.code, maxAbs }
+    return { id: sensor.chartId ?? sensor.code, maxAbs }
   })
   const hasSmallScale = ranges.some((r) => r.maxAbs <= 25)
   const hasLargeScale = ranges.some((r) => r.maxAbs > 25)
   const useDualAxis = scaleMode === 'raw' && hasSmallScale && hasLargeScale
 
   for (const { sensor, points } of nonEmptySeries) {
-    const id = sensor.code
+    const id = sensor.chartId ?? sensor.code
     const xId = `x_${id}`
     xs[id] = xId
     names[id] = getSeriesLabel(sensor)
@@ -69,7 +71,7 @@ function buildChartPayload(nonEmptySeries, scaleMode) {
 
     columns.push(xCol, yCol)
     if (useDualAxis) {
-      const r = ranges.find((item) => item.code === id)
+      const r = ranges.find((item) => item.id === id)
       axes[id] = r && r.maxAbs <= 25 ? 'y2' : 'y'
     } else {
       axes[id] = 'y'
@@ -87,6 +89,9 @@ export default function MainSensorChartCard({
   startDate,
   endDate,
   refreshKey,
+  comparison,
+  selectedSensorCodes,
+  allSensorsSelected,
   enabled,
 }) {
   const [scaleMode, setScaleMode] = useState('normalized')
@@ -96,8 +101,28 @@ export default function MainSensorChartCard({
 
   const { start, end } = useMemo(() => toRangeIso(startDate, endDate), [startDate, endDate])
   const assignedSensors = useMemo(
-    () => sensors.filter((item) => item.hasDataForDevice !== false),
-    [sensors],
+    () =>
+      sensors.filter(
+        (item) =>
+          item.hasDataForDevice !== false &&
+          selectedSensorCodes.includes(item.code),
+      ),
+    [selectedSensorCodes, sensors],
+  )
+  const comparisonSensorCodes = useMemo(
+    () => comparison?.sensorCodes ?? (comparison?.sensorCode ? [comparison.sensorCode] : []),
+    [comparison],
+  )
+  const { sensors: comparisonDeviceSensors } = useDeviceSensors(comparison?.deviceId ?? '', refreshKey)
+  const selectedComparisonSensors = useMemo(() => {
+    if (!comparison || comparisonSensorCodes.length === 0) return []
+    return comparisonDeviceSensors.filter(
+      (item) => item.hasDataForDevice !== false && comparisonSensorCodes.includes(item.code),
+    )
+  }, [comparison, comparisonDeviceSensors, comparisonSensorCodes])
+  const comparisonRange = useMemo(
+    () => toRangeIso(comparison?.startDate ?? '', comparison?.endDate ?? ''),
+    [comparison?.startDate, comparison?.endDate],
   )
 
   const { status, series, error } = useMultiSensorSeries({
@@ -110,15 +135,41 @@ export default function MainSensorChartCard({
     refreshKey,
     enabled: Boolean(enabled && deviceId),
   })
+  const comparisonResult = useMultiSensorSeries({
+    deviceId: comparison?.deviceId ?? '',
+    sensors: selectedComparisonSensors,
+    start: comparisonRange.start,
+    end: comparisonRange.end,
+    maxPoints: MAX_CHART_POINTS,
+    interval,
+    refreshKey,
+    enabled: Boolean(enabled && comparison && selectedComparisonSensors.length > 0),
+  })
 
   const nonEmptySeries = useMemo(
     () => series.filter((entry) => entry.points && entry.points.length > 0),
     [series],
   )
+  const comparisonSeries = useMemo(
+    () =>
+      comparisonResult.series
+        .filter((entry) => entry.points && entry.points.length > 0)
+        .map((entry, index) => ({
+          ...entry,
+          sensor: {
+            ...entry.sensor,
+            chartId: `comparison_${comparison.deviceId}_${entry.sensor.code}`,
+            displayName: `${comparison.deviceId} · ${getSeriesLabel(entry.sensor)}`,
+            color: COMPARISON_COLORS[index % COMPARISON_COLORS.length],
+          },
+        })),
+    [comparison, comparisonResult.series],
+  )
+  const chartSeries = useMemo(() => [...nonEmptySeries, ...comparisonSeries], [nonEmptySeries, comparisonSeries])
 
   const payload = useMemo(
-    () => buildChartPayload(nonEmptySeries, scaleMode),
-    [nonEmptySeries, scaleMode],
+    () => buildChartPayload(chartSeries, scaleMode),
+    [chartSeries, scaleMode],
   )
 
   useEffect(() => {
@@ -127,7 +178,7 @@ export default function MainSensorChartCard({
   }, [payload])
 
   useEffect(() => {
-    if (!containerRef.current || nonEmptySeries.length === 0) return undefined
+    if (!containerRef.current || chartSeries.length === 0) return undefined
 
     const yLabel =
       scaleMode === 'normalized'
@@ -211,7 +262,7 @@ export default function MainSensorChartCard({
     return () => {
       chart.destroy()
     }
-  }, [nonEmptySeries.length, payload, scaleMode])
+  }, [chartSeries.length, payload, scaleMode])
 
   if (!deviceId) return null
 
@@ -222,11 +273,17 @@ export default function MainSensorChartCard({
       <header className="analytics-card__header analytics-main-card__header">
         <div>
           <h2>
-            All Assigned Sensors — {deviceName && deviceName !== deviceId ? `${deviceName} (${deviceId})` : deviceId}
+            {allSensorsSelected
+              ? 'All Assigned Sensors'
+              : selectedSensorCodes.length > 1
+                ? `Selected Sensors — ${selectedSensorCodes.length}`
+                : `Sensor Comparison — ${selectedSensorCodes[0] ?? 'None selected'}`}
+            {' — '}{deviceName && deviceName !== deviceId ? `${deviceName} (${deviceId})` : deviceId}
           </h2>
           <p className="analytics-main-card__subtitle">
-            Combined time-series view of all {assignedSensors.length} sensors assigned to {deviceId}
+            Combined time-series view of {allSensorsSelected ? `all ${assignedSensors.length} sensors` : `${assignedSensors.length} selected sensors`} assigned to {deviceId}
             {totalReadings > 0 ? ` (${totalReadings.toLocaleString()} total readings)` : ''}.
+            {comparison ? ` Comparing selected sensors from ${comparison.deviceId}.` : ''}
           </p>
         </div>
 
@@ -261,9 +318,24 @@ export default function MainSensorChartCard({
           </p>
         )}
         {status === 'success' && nonEmptySeries.length === 0 && (
-          <p className="analytics-state">No sensor readings found for {deviceId} in the selected date range.</p>
+          <p className="analytics-state">
+            {selectedSensorCodes.length === 0
+              ? 'Select at least one sensor above to display its readings.'
+              : `No sensor readings found for the selected sensors on ${deviceId} in the selected date range.`}
+          </p>
         )}
-        {status === 'success' && nonEmptySeries.length > 0 && (
+        {status === 'idle' && selectedSensorCodes.length === 0 && (
+          <p className="analytics-state">Select at least one primary-device sensor to display a comparison.</p>
+        )}
+        {comparisonResult.status === 'error' && (
+          <p className="analytics-state analytics-state--error" role="alert">
+            Unable to load comparison readings: {comparisonResult.error}
+          </p>
+        )}
+        {comparisonResult.status === 'success' && comparisonSeries.length === 0 && comparison && (
+          <p className="analytics-state">No comparison readings found for {comparison.deviceId} in its selected date range.</p>
+        )}
+        {status === 'success' && chartSeries.length > 0 && (
           <div
             ref={containerRef}
             className="c3-chart"

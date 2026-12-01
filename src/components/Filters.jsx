@@ -1,12 +1,15 @@
-import { AGGREGATION_INTERVALS, ALL_SENSORS } from '../config/sensors'
+import { AGGREGATION_INTERVALS } from '../config/sensors'
 
 export default function Filters({
   devices,
   deviceId,
   onDeviceChange,
   sensors,
-  sensor,
+  selectedSensorCodes,
+  allSensorsSelected,
   onSensorChange,
+  onSelectAllSensors,
+  onClearSensors,
   interval,
   onIntervalChange,
   startDate,
@@ -15,6 +18,8 @@ export default function Filters({
   onEndDateChange,
   rangeError,
   onRefresh,
+  onAddComparison,
+  hasComparison,
   disabled,
 }) {
   return (
@@ -27,35 +32,6 @@ export default function Filters({
               {device.name === device.id ? device.id : `${device.name} (${device.id})`}
             </option>
           ))}
-        </select>
-      </label>
-
-      <label>
-        Sensor ({sensors.filter((s) => s.hasDataForDevice !== false).length} active / {sensors.length} total)
-        <select value={sensor} onChange={(event) => onSensorChange(event.target.value)}>
-          <option value={ALL_SENSORS}>
-            All active sensors for this device ({sensors.filter((s) => s.hasDataForDevice !== false).length})
-          </option>
-          <optgroup label={`Active on ${deviceId} (${sensors.filter((s) => s.hasDataForDevice !== false).length})`}>
-            {sensors
-              .filter((item) => item.hasDataForDevice !== false)
-              .map((item) => (
-                <option key={item.code} value={item.code}>
-                  {item.code === item.title ? item.code : `${item.code} – ${item.title}`}
-                </option>
-              ))}
-          </optgroup>
-          {sensors.some((item) => item.hasDataForDevice === false) && (
-            <optgroup label={`Other dataset sensor codes (${sensors.filter((s) => s.hasDataForDevice === false).length})`}>
-              {sensors
-                .filter((item) => item.hasDataForDevice === false)
-                .map((item) => (
-                  <option key={item.code} value={item.code}>
-                    {item.code === item.title ? item.code : `${item.code} – ${item.title}`} (no readings on {deviceId})
-                  </option>
-                ))}
-            </optgroup>
-          )}
         </select>
       </label>
 
@@ -80,9 +56,48 @@ export default function Filters({
         <input type="date" value={endDate} min={startDate || undefined} onChange={(event) => onEndDateChange(event.target.value)} />
       </label>
 
-      <button type="button" onClick={onRefresh} disabled={disabled}>
-        Refresh
-      </button>
+      <div className="analytics-filters__actions">
+        <button type="button" onClick={onRefresh} disabled={disabled}>
+          Refresh
+        </button>
+        <button
+          className="analytics-filters__add-comparison"
+          type="button"
+          onClick={onAddComparison}
+          aria-label={hasComparison ? 'Edit device comparison' : 'Add device comparison'}
+          title={hasComparison ? 'Edit device comparison' : 'Add device comparison'}
+        >
+          +
+        </button>
+      </div>
+
+      <fieldset className="analytics-filters__sensor-picker">
+        <legend>
+          Sensors ({sensors.filter((item) => item.hasDataForDevice !== false).length} active / {sensors.length} total)
+          {' · '}{selectedSensorCodes.length} selected
+        </legend>
+        <div className="analytics-filters__sensor-actions">
+          <button type="button" onClick={onSelectAllSensors}>Select all</button>
+          <button type="button" onClick={onClearSensors}>Clear all</button>
+          {!allSensorsSelected && selectedSensorCodes.length === 0 && (
+            <span className="analytics-filters__sensor-hint">Choose one or more sensors to show their charts.</span>
+          )}
+        </div>
+        <div className="analytics-filters__sensor-options">
+          {sensors
+            .filter((item) => item.hasDataForDevice !== false)
+            .map((item) => (
+              <label key={item.code} className="analytics-filters__sensor-option">
+                <input
+                  type="checkbox"
+                  checked={allSensorsSelected || selectedSensorCodes.includes(item.code)}
+                  onChange={(event) => onSensorChange(item.code, event.target.checked)}
+                />
+                <span>{item.code === item.title ? item.code : `${item.code} – ${item.title}`}</span>
+              </label>
+            ))}
+        </div>
+      </fieldset>
 
       {rangeError && <p className="analytics-state analytics-state--error analytics-filters__error" role="alert">{rangeError}</p>}
     </form>

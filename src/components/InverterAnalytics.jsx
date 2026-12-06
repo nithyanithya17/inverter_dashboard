@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import DilmahDustPowerLossCard from './DilmahDustPowerLossCard'
+import DilmahDustTrendAnalysisCard from './DilmahDustTrendAnalysisCard'
+import DeviceSensorOverlapCard from './DeviceSensorOverlapCard'
 import ComparisonPanel from './ComparisonPanel'
 import Filters from './Filters'
 import MainSensorChartCard from './MainSensorChartCard'
@@ -39,6 +41,15 @@ export default function InverterAnalytics() {
       <p className="analytics__subtitle">Historical AC voltage, current, power and power status from MongoDB.</p>
 
       <DilmahDustPowerLossCard />
+
+      <DilmahDustTrendAnalysisCard />
+
+      <DeviceSensorOverlapCard
+        devices={devices}
+        devicesStatus={status}
+        devicesError={error}
+        refreshKey={refreshKey}
+      />
 
       <Filters
         devices={devices}

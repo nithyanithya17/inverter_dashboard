@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Router } from 'express'
 import { ObjectId } from 'mongodb'
 import { config } from '../config.js'
@@ -18,9 +21,49 @@ const INTERVAL_MS = {
 const IDENTIFIER = /^[A-Za-z0-9_.:/\s-]{1,80}$/
 const MAX_TIME_MS = 60000
 const CACHE_TTL_MS = 5 * 60 * 1000
-const CACHE_MAX_ENTRIES = 80
+const CACHE_MAX_ENTRIES = 160
 const responseCache = new Map()
 const inflightRequests = new Map()
+const DATA_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../data')
+
+let localRefCache = null
+function loadLocalReferenceMetadata() {
+  if (localRefCache) return localRefCache
+  const deviceMeta = new Map()
+  const sensorTitles = new Map()
+  try {
+    const devPath = path.join(DATA_DIR, 'devicePulse.device.json')
+    if (fs.existsSync(devPath)) {
+      const docs = JSON.parse(fs.readFileSync(devPath, 'utf8'))
+      for (const doc of docs) {
+        if (doc && doc._id) {
+          deviceMeta.set(String(doc._id), {
+            name: doc.name ?? String(doc._id),
+            productType: doc.productType ?? null,
+            sensorCodes: Array.isArray(doc.sensorCodes) ? doc.sensorCodes : null,
+          })
+        }
+      }
+    }
+  } catch {
+    // Ignore optional local fallback errors
+  }
+  try {
+    const codePath = path.join(DATA_DIR, 'devicePulse.sensorCode.json')
+    if (fs.existsSync(codePath)) {
+      const docs = JSON.parse(fs.readFileSync(codePath, 'utf8'))
+      for (const doc of docs) {
+        if (doc && doc._id && doc.codeValue) {
+          sensorTitles.set(String(doc._id), String(doc.codeValue))
+        }
+      }
+    }
+  } catch {
+    // Ignore optional local fallback errors
+  }
+  localRefCache = { deviceMeta, sensorTitles }
+  return localRefCache
+}
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -296,23 +339,40 @@ async function findDownsampledReadings(collection, params) {
 export function createReadingsRouter(db) {
   const router = Router()
   const sensors = db.collection(config.sensorCollection)
+  let devicesCache = { ts: 0, data: null }
+  let allCodesCache = { ts: 0, codes: null, titles: null }
+  const deviceCodesCache = new Map()
 
-  // GET /api/devices -> devices that actually have readings, labelled from the device collection when known.
+  // GET /api/devices -> devices that actually have readings, labelled from MongoDB + local devicePulse.device.json.
   router.get('/devices', async (req, res, next) => {
     try {
+      if (devicesCache.data && Date.now() - devicesCache.ts < CACHE_TTL_MS) {
+        res.json({ data: devicesCache.data })
+        return
+      }
       const ids = (await sensors.distinct('deviceId', {}, { maxTimeMS: MAX_TIME_MS })).sort()
       const named = await db
         .collection(config.deviceCollection)
-        .find({ _id: { $in: ids } }, { projection: { name: 1, productType: 1 } })
+        .find({ _id: { $in: ids } }, { projection: { name: 1, productType: 1, sensorCodes: 1 } })
         .toArray()
-      const meta = new Map(named.map((doc) => [doc._id, doc]))
-      res.json({
-        data: ids.map((id) => ({
-          id,
-          name: meta.get(id)?.name ?? id,
-          productType: meta.get(id)?.productType ?? null,
-        })),
-      })
+      const { deviceMeta } = loadLocalReferenceMetadata()
+      const meta = new Map(deviceMeta)
+      for (const doc of named) {
+        const prev = meta.get(doc._id)
+        meta.set(doc._id, {
+          name: doc.name ?? prev?.name ?? doc._id,
+          productType: doc.productType ?? prev?.productType ?? null,
+          sensorCodes: Array.isArray(doc.sensorCodes) ? doc.sensorCodes : (prev?.sensorCodes ?? null),
+        })
+      }
+      const data = ids.map((id) => ({
+        id,
+        name: meta.get(id)?.name ?? id,
+        productType: meta.get(id)?.productType ?? null,
+        assignedSensorCount: meta.get(id)?.sensorCodes?.length ?? null,
+      }))
+      devicesCache = { ts: Date.now(), data }
+      res.json({ data })
     } catch (error) {
       next(error)
     }
@@ -322,12 +382,35 @@ export function createReadingsRouter(db) {
   router.get('/sensors', async (req, res, next) => {
     try {
       const deviceId = req.query.deviceId ? parseIdentifier(String(req.query.deviceId), 'deviceId') : null
-      const [allCodes, deviceCodes, docs] = await Promise.all([
-        sensors.distinct('code', {}, { maxTimeMS: MAX_TIME_MS }),
-        deviceId ? sensors.distinct('code', { deviceId }, { maxTimeMS: MAX_TIME_MS }) : Promise.resolve(null),
-        db.collection(config.sensorCodeCollection).find({}, { projection: { codeValue: 1 } }).toArray(),
-      ])
-      const titles = new Map(docs.map((doc) => [doc._id, doc.codeValue]))
+
+      if (!allCodesCache.codes || Date.now() - allCodesCache.ts >= CACHE_TTL_MS) {
+        const [allCodes, docs] = await Promise.all([
+          sensors.distinct('code', {}, { maxTimeMS: MAX_TIME_MS }),
+          db.collection(config.sensorCodeCollection).find({}, { projection: { codeValue: 1 } }).toArray(),
+        ])
+        const { sensorTitles } = loadLocalReferenceMetadata()
+        const titles = new Map(sensorTitles)
+        for (const doc of docs) {
+          if (doc?._id && doc.codeValue) titles.set(doc._id, doc.codeValue)
+        }
+        allCodesCache = { ts: Date.now(), codes: allCodes, titles }
+      }
+
+      let deviceCodes = null
+      if (deviceId) {
+        const cachedDev = deviceCodesCache.get(deviceId)
+        if (cachedDev && Date.now() - cachedDev.ts < CACHE_TTL_MS) {
+          deviceCodes = cachedDev.codes
+        } else {
+          deviceCodes = await sensors.distinct('code', { deviceId }, { maxTimeMS: MAX_TIME_MS })
+          if (deviceCodesCache.size >= 300) deviceCodesCache.delete(deviceCodesCache.keys().next().value)
+          deviceCodesCache.set(deviceId, { ts: Date.now(), codes: deviceCodes })
+        }
+      }
+
+      const { codes: allCodes, titles } = allCodesCache
+      const { deviceMeta } = loadLocalReferenceMetadata()
+      const registeredSet = new Set(deviceId ? (deviceMeta.get(deviceId)?.sensorCodes ?? []) : [])
       const deviceSet = new Set(deviceCodes ?? allCodes)
       const unionCodes = [...new Set([...allCodes, ...titles.keys()])].sort((a, b) => {
         const aHas = deviceSet.has(a) ? 0 : 1
@@ -339,6 +422,7 @@ export function createReadingsRouter(db) {
           code,
           title: titles.get(code) ?? null,
           hasDataForDevice: deviceSet.has(code),
+          isAssignedToDevice: deviceId ? (registeredSet.size > 0 ? registeredSet.has(code) : deviceSet.has(code)) : true,
         })),
       })
     } catch (error) {

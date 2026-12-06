@@ -604,5 +604,281 @@
   border-radius: 50%;
 }
 
+.dilmah-dust-trend-section {
+  margin-bottom: 24px;
+  border-top: 3px solid #ec4899;
+}
+
+.dilmah-trend-kpis {
+  margin: 12px 0 14px;
+}
+
+.dilmah-trend-mono {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.78rem;
+}
+
+.dilmah-dust-trend-section .c3-line {
+  stroke-width: 2.3px;
+}
+
+.dilmah-dust-trend-section .c3-region {
+  fill-opacity: 0;
+}
+
+.overlap-sensor-card {
+  margin-bottom: 24px;
+  border-top: 3px solid #0d9488;
+}
+
+.overlap-sensor-card .c3-line {
+  stroke-width: 2.2px;
+}
+
+.overlap-sensor-card .c3-region {
+  fill-opacity: 0;
+}
+
+.overlap-preset-bar,
+.overlap-quick-windows,
+.overlap-shared-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.overlap-shared-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.overlap-bar-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #374151;
+  margin-right: 4px;
+}
+
+.overlap-chip-btn {
+  padding: 5px 10px;
+  font: 600 0.75rem system-ui, 'Segoe UI', Roboto, sans-serif;
+  color: #0f766e;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.overlap-chip-btn:hover {
+  background: #ccfbf1;
+}
+
+.overlap-chip-btn--active {
+  color: #fff;
+  background: #0d9488;
+  border-color: #0d9488;
+}
+
+.overlap-chip-btn--active:hover {
+  background: #0f766e;
+}
+
+.overlap-time-panel {
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.overlap-time-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+
+.overlap-time-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #4b5563;
+}
+
+.overlap-time-grid input,
+.overlap-time-grid select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 9px;
+  font: inherit;
+  font-weight: 400;
+  color: #111827;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+}
+
+.overlap-slots-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 0.85rem;
+  color: #111827;
+}
+
+.overlap-add-device-btn {
+  padding: 6px 12px;
+  font: 600 0.78rem system-ui, 'Segoe UI', Roboto, sans-serif;
+  color: #fff;
+  background: #0d9488;
+  border: 1px solid #0d9488;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.overlap-add-device-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.overlap-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.overlap-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: #fafbfc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.overlap-slot-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.overlap-slot-badge {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #0f766e;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.overlap-slot-remove {
+  padding: 2px 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #dc2626;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.overlap-slot-device-controls {
+  display: grid;
+  gap: 6px;
+}
+
+.overlap-slot-device-controls input,
+.overlap-slot-device-controls select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 0.82rem;
+  color: #111827;
+  background: #fff;
+  border: 1px solid #d1d5db;
+  border-radius: 7px;
+}
+
+.overlap-slot-sensor-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #4b5563;
+}
+
+.overlap-slot-sensor-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.overlap-slot-sensor-actions button {
+  padding: 2px 7px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.overlap-slot-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #6b7280;
+}
+
+.overlap-slot-sensors-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 165px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.overlap-sensor-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  font-size: 0.74rem;
+  color: #374151;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.overlap-sensor-pill--checked {
+  background: #f0fdfa;
+  border-width: 1.5px;
+  color: #111827;
+}
+
+.overlap-sensor-pill input {
+  margin: 0;
+  accent-color: #0d9488;
+}
+
+
+
 
 

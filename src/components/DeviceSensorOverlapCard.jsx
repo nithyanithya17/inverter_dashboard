@@ -1,10 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import c3 from 'c3'
 import 'c3/c3.css'
+import ChartZoomToolbar from './ChartZoomToolbar'
 import { AGGREGATION_INTERVALS, buildSensorConfig, MAX_CHART_POINTS } from '../config/sensors'
 import { fetchDeviceSensors, fetchReadings } from '../services/readingsApi'
 import { toDateTimeRangeIso, toLocalDateTimeInput, validateDateTimeRange } from '../utils/dateRange'
 import { formatMeasurement } from '../utils/format'
+import {
+  buildReadingDateXAxis,
+  computeWashSplitCurves,
+  detectWashDateFromSeries,
+  downloadCsvFile,
+  WASH_AFTER_COLOR,
+  WASH_BEFORE_COLOR,
+} from '../utils/washTrend'
 
 const OVERLAP_PALETTE = [
   '#2563eb', // Royal blue
@@ -83,7 +92,7 @@ function pearsonR(xs, ys) {
   return num / Math.sqrt(dx2 * dy2)
 }
 
-function buildOverlapPayload(seriesEntries, scaleMode, dashByDevice) {
+function buildOverlapPayload(seriesEntries, scaleMode, dashByDevice, showWashTrend, customWashDate) {
   const xs = {}
   const columns = []
   const names = {}
@@ -91,7 +100,10 @@ function buildOverlapPayload(seriesEntries, scaleMode, dashByDevice) {
   const types = {}
   const axes = {}
   const regions = {}
+  const hide = []
   const rawLookup = new Map()
+  const allDateObjs = []
+  const washSourcePoints = []
 
   const maxMagnitudes = seriesEntries.map((entry) => {
     let maxAbs = 0
@@ -114,7 +126,7 @@ function buildOverlapPayload(seriesEntries, scaleMode, dashByDevice) {
 
   const y1Threshold = globalPeak / 6
 
-  for (const entry of seriesEntries) {
+  seriesEntries.forEach((entry, entryIdx) => {
     const { seriesId, label, color, chartType, points, deviceSlotOrder } = entry
     const xId = `x_${seriesId}`
     xs[seriesId] = xId
@@ -144,13 +156,20 @@ function buildOverlapPayload(seriesEntries, scaleMode, dashByDevice) {
     for (const pt of sorted) {
       const d = new Date(pt.time)
       const ms = d.getTime()
+      allDateObjs.push(d)
       xCol.push(d)
       rawLookup.set(`${seriesId}#${ms}`, pt.value)
-      if (scaleMode === 'normalized') {
-        const norm = span > 0 ? ((pt.value - minVal) / span) * 100 : minVal === 0 ? 0 : 100
-        yCol.push(norm)
-      } else {
-        yCol.push(pt.value)
+      const val =
+        scaleMode === 'normalized'
+          ? span > 0
+            ? ((pt.value - minVal) / span) * 100
+            : minVal === 0
+              ? 0
+              : 100
+          : pt.value
+      yCol.push(val)
+      if (entryIdx === 0) {
+        washSourcePoints.push({ timeMs: ms, time: d, value: val })
       }
     }
 
@@ -162,9 +181,34 @@ function buildOverlapPayload(seriesEntries, scaleMode, dashByDevice) {
     } else {
       axes[seriesId] = 'y'
     }
+  })
+
+  let washDateMs = null
+  if (showWashTrend && washSourcePoints.length >= 6) {
+    washDateMs = customWashDate
+      ? new Date(`${customWashDate}T00:00:00`).getTime()
+      : detectWashDateFromSeries(washSourcePoints, 'power')
+    const { before, after } = computeWashSplitCurves(washSourcePoints, washDateMs)
+    if (before.length > 0) {
+      xs.__wash_before = 'x___wash_before'
+      names.__wash_before = 'Trend before wash'
+      colors.__wash_before = WASH_BEFORE_COLOR
+      types.__wash_before = 'line'
+      axes.__wash_before = 'y'
+      columns.push(['x___wash_before', ...before.map((p) => p.time)], ['__wash_before', ...before.map((p) => p.value)])
+      if (seriesEntries.length === 1) hide.push(seriesEntries[0].seriesId)
+    }
+    if (after.length > 0) {
+      xs.__wash_after = 'x___wash_after'
+      names.__wash_after = 'Trend after wash'
+      colors.__wash_after = WASH_AFTER_COLOR
+      types.__wash_after = 'line'
+      axes.__wash_after = 'y'
+      columns.push(['x___wash_after', ...after.map((p) => p.time)], ['__wash_after', ...after.map((p) => p.value)])
+    }
   }
 
-  return { xs, columns, names, colors, types, axes, regions, useDualAxis, rawLookup }
+  return { xs, columns, names, colors, types, axes, regions, hide, useDualAxis, rawLookup, allDateObjs, washDateMs }
 }
 
 export default function DeviceSensorOverlapCard({
@@ -182,12 +226,16 @@ export default function DeviceSensorOverlapCard({
   const [endDateTime, setEndDateTime] = useState('')
   const [interval, setInterval] = useState('auto')
   const [aggOverride, setAggOverride] = useState('auto')
-  const [scaleMode, setScaleMode] = useState('dual_raw')
+  const [scaleMode, setScaleMode] = useState('normalized')
   const [dashByDevice, setDashByDevice] = useState(true)
+  const [showWashTrend, setShowWashTrend] = useState(true)
+  const [washDateInput, setWashDateInput] = useState('')
+  const [pointAllDates, setPointAllDates] = useState(true)
   const [deviceSensorsMap, setDeviceSensorsMap] = useState({})
   const [readingsState, setReadingsState] = useState({ key: null, series: [], error: null })
 
   const chartContainerRef = useRef(null)
+  const chartInstanceRef = useRef(null)
   const rawLookupRef = useRef(new Map())
   const namesRef = useRef({})
 
@@ -444,8 +492,8 @@ export default function DeviceSensorOverlapCard({
   }, [nonEmptySeries])
 
   const payload = useMemo(
-    () => buildOverlapPayload(nonEmptySeries, scaleMode, dashByDevice),
-    [dashByDevice, nonEmptySeries, scaleMode],
+    () => buildOverlapPayload(nonEmptySeries, scaleMode, dashByDevice, showWashTrend, washDateInput),
+    [dashByDevice, nonEmptySeries, scaleMode, showWashTrend, washDateInput],
   )
 
   useEffect(() => {
@@ -457,11 +505,12 @@ export default function DeviceSensorOverlapCard({
   useEffect(() => {
     if (!chartContainerRef.current || nonEmptySeries.length === 0) return undefined
 
-    const spanMs =
-      observedBounds.minMs !== null && observedBounds.maxMs !== null
-        ? observedBounds.maxMs - observedBounds.minMs
-        : 0
-    const tickFormat = spanMs > 0 && spanMs <= 48 * 3600 * 1000 ? '%m-%d %H:%M' : '%Y-%m-%d %H:%M'
+    const xAxisCfg = buildReadingDateXAxis({
+      dateValues: payload.allDateObjs,
+      showAllDates: pointAllDates,
+      label: 'Server reading date',
+      format: '%Y-%m-%d',
+    })
 
     const yLabel =
       scaleMode === 'normalized'
@@ -473,6 +522,7 @@ export default function DeviceSensorOverlapCard({
     const chart = c3.generate({
       bindto: chartContainerRef.current,
       size: { height: 420 },
+      padding: { bottom: 24 },
       data: {
         xs: payload.xs,
         columns: payload.columns,
@@ -481,13 +531,10 @@ export default function DeviceSensorOverlapCard({
         types: payload.types,
         axes: payload.axes,
         regions: payload.regions,
+        hide: payload.hide,
       },
       axis: {
-        x: {
-          type: 'timeseries',
-          tick: { count: 9, fit: false, format: tickFormat },
-          label: { text: 'Server Timestamp (Selected Time Window)', position: 'outer-center' },
-        },
+        x: xAxisCfg,
         y: {
           label: { text: yLabel, position: 'outer-middle' },
           tick: {
@@ -504,7 +551,16 @@ export default function DeviceSensorOverlapCard({
         },
       },
       point: { show: false, focus: { expand: { enabled: true, r: 4.5 } } },
-      grid: { x: { show: true }, y: { show: true } },
+      grid: {
+        x: {
+          show: true,
+          lines:
+            showWashTrend && payload.washDateMs
+              ? [{ value: new Date(payload.washDateMs), text: 'Panels washed', position: 'end' }]
+              : [],
+        },
+        y: { show: true },
+      },
       legend: { show: true, position: 'bottom' },
       zoom: { enabled: true, rescale: true },
       transition: { duration: 0 },
@@ -537,10 +593,32 @@ export default function DeviceSensorOverlapCard({
       },
     })
 
+    chartInstanceRef.current = chart
     return () => {
       chart.destroy()
+      chartInstanceRef.current = null
     }
-  }, [nonEmptySeries.length, observedBounds.maxMs, observedBounds.minMs, payload, scaleMode])
+  }, [nonEmptySeries.length, payload, pointAllDates, scaleMode, showWashTrend])
+
+  function handleDownloadOverlapCsv() {
+    const rows = []
+    nonEmptySeries.forEach((entry) => {
+      entry.points.forEach((pt) => {
+        const ms = new Date(pt.time).getTime()
+        const washPhase = payload.washDateMs
+          ? ms < payload.washDateMs
+            ? 'Before wash'
+            : 'After wash'
+          : 'All'
+        rows.push([pt.time, entry.deviceId, entry.deviceName, entry.code, pt.value, washPhase])
+      })
+    })
+    downloadCsvFile(
+      'multi_device_sensor_overlap.csv',
+      ['timestamp', 'device_id', 'device_name', 'sensor_code', 'raw_value', 'wash_phase'],
+      rows,
+    )
+  }
 
   // Compute pairwise aligned correlation across overlapped device-sensor series
   const crossDeviceCorrelations = useMemo(() => {
@@ -761,6 +839,32 @@ export default function DeviceSensorOverlapCard({
         </div>
 
         <div className="analytics-main-card__controls">
+          <label className="wash-toggle-check">
+            <input
+              type="checkbox"
+              checked={showWashTrend}
+              onChange={(e) => setShowWashTrend(e.target.checked)}
+            />
+            <span>Show wash trend curves</span>
+          </label>
+          {showWashTrend && (
+            <label className="wash-date-inline" title="Pick panel wash split date or leave blank for auto-detection">
+              <span>Wash date:</span>
+              <input
+                type="date"
+                value={washDateInput}
+                onChange={(e) => setWashDateInput(e.target.value)}
+              />
+            </label>
+          )}
+          <label className="wash-toggle-check">
+            <input
+              type="checkbox"
+              checked={pointAllDates}
+              onChange={(e) => setPointAllDates(e.target.checked)}
+            />
+            <span>Point all reading dates</span>
+          </label>
           <div className="analytics-scale-toggle" role="group" aria-label="Overlap Y-axis scale mode">
             <button
               type="button"
@@ -796,6 +900,16 @@ export default function DeviceSensorOverlapCard({
           >
             Device Line Styles: {dashByDevice ? 'ON' : 'OFF'}
           </button>
+
+          {nonEmptySeries.length > 0 && (
+            <button
+              type="button"
+              className="dilmah-rain-btn dilmah-rain-btn--active"
+              onClick={handleDownloadOverlapCsv}
+            >
+              Download CSV
+            </button>
+          )}
         </div>
       </header>
 
@@ -1134,12 +1248,15 @@ export default function DeviceSensorOverlapCard({
           </p>
         )}
         {nonEmptySeries.length > 0 && (
-          <div
-            ref={chartContainerRef}
-            className="c3-chart"
-            role="img"
-            aria-label="Overlapped multi-device sensor time-series graph"
-          />
+          <div className="c3-chart-wrap">
+            <ChartZoomToolbar chartRef={chartInstanceRef} />
+            <div
+              ref={chartContainerRef}
+              className="c3-chart"
+              role="img"
+              aria-label="Overlapped multi-device sensor time-series graph"
+            />
+          </div>
         )}
       </div>
 

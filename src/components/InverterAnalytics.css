@@ -878,6 +878,139 @@
   accent-color: #0d9488;
 }
 
+.c3-chart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chart-zoom-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.chart-zoom-bar__hint {
+  font-size: 0.72rem;
+  color: #6b7280;
+}
+
+.chart-zoom-bar__actions {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #d1d5db;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #fff;
+}
+
+.chart-zoom-bar__actions button {
+  padding: 3px 9px;
+  font: 600 0.72rem system-ui, 'Segoe UI', Roboto, sans-serif;
+  color: #374151;
+  background: #f9fafb;
+  border: none;
+  cursor: pointer;
+}
+
+.chart-zoom-bar__actions button + button {
+  border-left: 1px solid #d1d5db;
+}
+
+.chart-zoom-bar__actions button:hover {
+  color: #1d4ed8;
+  background: #eff6ff;
+}
+
+.chart-zoom-bar--compact {
+  margin-top: 2px;
+}
+
+.chart-zoom-bar--compact .chart-zoom-bar__actions button {
+  padding: 2px 7px;
+  font-size: 0.7rem;
+}
+
+.wash-toggle-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color, #d8dee9);
+  background: var(--surface-elevated, #f8fafc);
+  color: var(--text-primary, #0f172a);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+
+.wash-toggle-check--compact {
+  padding: 2px 7px;
+  font-size: 0.72rem;
+  border-radius: 6px;
+}
+
+.wash-toggle-check input[type='checkbox'] {
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.wash-date-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color, #d8dee9);
+  background: var(--surface-elevated, #f8fafc);
+  color: var(--text-secondary, #475569);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.wash-date-inline input[type='date'],
+.wash-date-compact {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 0.78rem;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.wash-date-compact {
+  padding: 2px 5px;
+  font-size: 0.72rem;
+}
+
+.c3-compact-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.c3-xgrid-line line {
+  stroke: #94a3b8;
+  stroke-width: 1.4;
+}
+
+.c3-xgrid-line text {
+  fill: #475569;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.c3-axis-x .tick text {
+  font-size: 10px;
+}
+
+
 
 
 

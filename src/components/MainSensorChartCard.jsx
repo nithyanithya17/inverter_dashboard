@@ -1,12 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import c3 from 'c3'
 import 'c3/c3.css'
+import ChartZoomToolbar from './ChartZoomToolbar'
 import { MAX_CHART_POINTS } from '../config/sensors'
 import { useDeviceSensors, useMultiSensorSeries } from '../hooks/useReadings'
 import { toRangeIso } from '../utils/dateRange'
 import { formatMeasurement } from '../utils/format'
+import {
+  buildReadingDateXAxis,
+  computeWashSplitCurves,
+  detectWashDateFromSeries,
+  downloadCsvFile,
+  WASH_AFTER_COLOR,
+  WASH_BEFORE_COLOR,
+} from '../utils/washTrend'
 
-const TICK_FORMAT = '%m-%d %H:%M'
 const COMPARISON_COLORS = ['#db2777', '#ea580c', '#0891b2', '#4f46e5', '#65a30d', '#9333ea', '#0f766e', '#b45309']
 
 function getSeriesLabel(sensor) {
@@ -14,7 +22,7 @@ function getSeriesLabel(sensor) {
   return sensor.title && sensor.title !== sensor.code ? `${sensor.code} – ${sensor.title}` : sensor.code
 }
 
-function buildChartPayload(nonEmptySeries, scaleMode) {
+function buildChartPayload(nonEmptySeries, scaleMode, showWashTrend, customWashDate) {
   const xs = {}
   const columns = []
   const names = {}
@@ -22,6 +30,9 @@ function buildChartPayload(nonEmptySeries, scaleMode) {
   const types = {}
   const axes = {}
   const rawLookup = new Map()
+  const hide = []
+  const allDateObjs = []
+  const washSourcePoints = []
 
   const ranges = nonEmptySeries.map(({ sensor, points, summary }) => {
     const maxAbs = Math.max(
@@ -35,7 +46,7 @@ function buildChartPayload(nonEmptySeries, scaleMode) {
   const hasLargeScale = ranges.some((r) => r.maxAbs > 25)
   const useDualAxis = scaleMode === 'raw' && hasSmallScale && hasLargeScale
 
-  for (const { sensor, points } of nonEmptySeries) {
+  nonEmptySeries.forEach(({ sensor, points }, sIdx) => {
     const id = sensor.chartId ?? sensor.code
     const xId = `x_${id}`
     xs[id] = xId
@@ -58,14 +69,22 @@ function buildChartPayload(nonEmptySeries, scaleMode) {
     for (const pt of sorted) {
       const dateObj = new Date(pt.time)
       const tsMs = dateObj.getTime()
+      allDateObjs.push(dateObj)
       xCol.push(dateObj)
       rawLookup.set(`${id}#${tsMs}`, pt.value)
 
-      if (scaleMode === 'normalized') {
-        const norm = span > 0 ? ((pt.value - minVal) / span) * 100 : minVal === 0 ? 0 : 100
-        yCol.push(norm)
-      } else {
-        yCol.push(pt.value)
+      const plottedVal =
+        scaleMode === 'normalized'
+          ? span > 0
+            ? ((pt.value - minVal) / span) * 100
+            : minVal === 0
+              ? 0
+              : 100
+          : pt.value
+      yCol.push(plottedVal)
+
+      if (sIdx === 0) {
+        washSourcePoints.push({ timeMs: tsMs, time: dateObj, value: plottedVal })
       }
     }
 
@@ -76,9 +95,39 @@ function buildChartPayload(nonEmptySeries, scaleMode) {
     } else {
       axes[id] = 'y'
     }
+  })
+
+  let washDateMs = null
+  if (showWashTrend && washSourcePoints.length >= 4) {
+    washDateMs = customWashDate
+      ? new Date(`${customWashDate}T00:00:00`).getTime()
+      : detectWashDateFromSeries(washSourcePoints, 'power')
+
+    const { before, after } = computeWashSplitCurves(washSourcePoints, washDateMs)
+    if (before.length > 0) {
+      const beforeId = '__wash_before'
+      xs[beforeId] = 'x___wash_before'
+      names[beforeId] = 'Trend before wash'
+      colors[beforeId] = WASH_BEFORE_COLOR
+      types[beforeId] = 'line'
+      axes[beforeId] = 'y'
+      columns.push(['x___wash_before', ...before.map((p) => p.time)], [beforeId, ...before.map((p) => p.value)])
+      if (nonEmptySeries.length === 1) {
+        hide.push(nonEmptySeries[0].sensor.chartId ?? nonEmptySeries[0].sensor.code)
+      }
+    }
+    if (after.length > 0) {
+      const afterId = '__wash_after'
+      xs[afterId] = 'x___wash_after'
+      names[afterId] = 'Trend after wash'
+      colors[afterId] = WASH_AFTER_COLOR
+      types[afterId] = 'line'
+      axes[afterId] = 'y'
+      columns.push(['x___wash_after', ...after.map((p) => p.time)], [afterId, ...after.map((p) => p.value)])
+    }
   }
 
-  return { xs, columns, names, colors, types, axes, useDualAxis, rawLookup }
+  return { xs, columns, names, colors, types, axes, hide, useDualAxis, rawLookup, allDateObjs, washDateMs }
 }
 
 export default function MainSensorChartCard({
@@ -95,7 +144,11 @@ export default function MainSensorChartCard({
   enabled,
 }) {
   const [scaleMode, setScaleMode] = useState('normalized')
+  const [showWashTrend, setShowWashTrend] = useState(true)
+  const [washDateInput, setWashDateInput] = useState('')
+  const [pointAllDates, setPointAllDates] = useState(true)
   const containerRef = useRef(null)
+  const chartRef = useRef(null)
   const rawLookupRef = useRef(new Map())
   const namesRef = useRef({})
 
@@ -168,8 +221,8 @@ export default function MainSensorChartCard({
   const chartSeries = useMemo(() => [...nonEmptySeries, ...comparisonSeries], [nonEmptySeries, comparisonSeries])
 
   const payload = useMemo(
-    () => buildChartPayload(chartSeries, scaleMode),
-    [chartSeries, scaleMode],
+    () => buildChartPayload(chartSeries, scaleMode, showWashTrend, washDateInput),
+    [chartSeries, scaleMode, showWashTrend, washDateInput],
   )
 
   useEffect(() => {
@@ -187,9 +240,17 @@ export default function MainSensorChartCard({
           ? 'Primary scale (higher-range sensors)'
           : 'Sensor measurement (raw value)'
 
+    const xAxisCfg = buildReadingDateXAxis({
+      dateValues: payload.allDateObjs,
+      showAllDates: pointAllDates,
+      label: 'Server reading date',
+      format: '%Y-%m-%d',
+    })
+
     const chart = c3.generate({
       bindto: containerRef.current,
-      size: { height: 380 },
+      size: { height: 400 },
+      padding: { bottom: 24 },
       data: {
         xs: payload.xs,
         columns: payload.columns,
@@ -197,13 +258,10 @@ export default function MainSensorChartCard({
         colors: payload.colors,
         types: payload.types,
         axes: payload.axes,
+        hide: payload.hide,
       },
       axis: {
-        x: {
-          type: 'timeseries',
-          tick: { count: 8, fit: false, format: TICK_FORMAT },
-          label: { text: 'Sensor timestamp', position: 'outer-center' },
-        },
+        x: xAxisCfg,
         y: {
           label: { text: yLabel, position: 'outer-middle' },
           tick: {
@@ -221,8 +279,18 @@ export default function MainSensorChartCard({
         },
       },
       point: { show: false, focus: { expand: { enabled: true, r: 4 } } },
-      grid: { x: { show: false }, y: { show: true } },
+      grid: {
+        x: {
+          show: false,
+          lines:
+            showWashTrend && payload.washDateMs
+              ? [{ value: new Date(payload.washDateMs), text: 'Panels washed', position: 'end' }]
+              : [],
+        },
+        y: { show: true },
+      },
       legend: { show: true, position: 'bottom' },
+      zoom: { enabled: true, rescale: true },
       transition: { duration: 0 },
       tooltip: {
         grouped: false,
@@ -259,10 +327,34 @@ export default function MainSensorChartCard({
       },
     })
 
+    chartRef.current = chart
     return () => {
       chart.destroy()
+      chartRef.current = null
     }
-  }, [chartSeries.length, payload, scaleMode])
+  }, [chartSeries.length, payload, pointAllDates, scaleMode, showWashTrend])
+
+  function handleDownloadCsv() {
+    const rows = []
+    chartSeries.forEach(({ sensor, points }) => {
+      const id = sensor.chartId ?? sensor.code
+      const label = payload.names[id] || sensor.code
+      points.forEach((pt) => {
+        const ms = new Date(pt.time).getTime()
+        const washPhase = payload.washDateMs
+          ? ms < payload.washDateMs
+            ? 'Before wash'
+            : 'After wash'
+          : 'All'
+        rows.push([pt.time, id, label, pt.value, washPhase, interval])
+      })
+    })
+    downloadCsvFile(
+      `${deviceId}_sensor_readings.csv`,
+      ['timestamp', 'series_id', 'series_label', 'raw_value', 'wash_phase', 'interval'],
+      rows,
+    )
+  }
 
   if (!deviceId) return null
 
@@ -288,6 +380,32 @@ export default function MainSensorChartCard({
         </div>
 
         <div className="analytics-main-card__controls">
+          <label className="wash-toggle-check">
+            <input
+              type="checkbox"
+              checked={showWashTrend}
+              onChange={(e) => setShowWashTrend(e.target.checked)}
+            />
+            <span>Show wash trend curves</span>
+          </label>
+          {showWashTrend && (
+            <label className="wash-date-inline" title="Pick exact panel wash split date or leave blank for auto-detection">
+              <span>Wash date:</span>
+              <input
+                type="date"
+                value={washDateInput}
+                onChange={(e) => setWashDateInput(e.target.value)}
+              />
+            </label>
+          )}
+          <label className="wash-toggle-check">
+            <input
+              type="checkbox"
+              checked={pointAllDates}
+              onChange={(e) => setPointAllDates(e.target.checked)}
+            />
+            <span>Point all reading dates</span>
+          </label>
           <div className="analytics-scale-toggle" role="group" aria-label="Y-axis scale mode">
             <button
               type="button"
@@ -307,6 +425,15 @@ export default function MainSensorChartCard({
             </button>
           </div>
           <span className="analytics-card__code">{assignedSensors.length} sensors</span>
+          {chartSeries.length > 0 && (
+            <button
+              type="button"
+              className="dilmah-rain-btn dilmah-rain-btn--active"
+              onClick={handleDownloadCsv}
+            >
+              Download CSV
+            </button>
+          )}
         </div>
       </header>
 
@@ -336,12 +463,15 @@ export default function MainSensorChartCard({
           <p className="analytics-state">No comparison readings found for {comparison.deviceId} in its selected date range.</p>
         )}
         {status === 'success' && chartSeries.length > 0 && (
-          <div
-            ref={containerRef}
-            className="c3-chart"
-            role="img"
-            aria-label={`Combined sensor readings over time for ${deviceId}`}
-          />
+          <div className="c3-chart-wrap">
+            <ChartZoomToolbar chartRef={chartRef} />
+            <div
+              ref={containerRef}
+              className="c3-chart"
+              role="img"
+              aria-label={`Combined sensor readings over time for ${deviceId}`}
+            />
+          </div>
         )}
       </div>
 

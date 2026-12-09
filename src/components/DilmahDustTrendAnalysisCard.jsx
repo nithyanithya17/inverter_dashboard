@@ -1,7 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import c3 from 'c3'
 import 'c3/c3.css'
+import ChartZoomToolbar from './ChartZoomToolbar'
 import trendData from './dilmah_dust_trend_data.json'
+import {
+  WASH_AFTER_COLOR,
+  WASH_BEFORE_COLOR,
+  buildReadingDateXAxis,
+  computeWashSplitCurves,
+  detectWashDateFromSeries,
+  downloadCsvFile,
+  normalizeArrayTo100,
+} from '../utils/washTrend'
 
 const INVERTER_COLORS = [
   '#dc2626', // #1 Houpe D1 - Inv01
@@ -34,12 +44,41 @@ function formatSigned(val, decimals = 2, suffix = '') {
   return `${sign}${num.toFixed(decimals)}${suffix}`
 }
 
+function normalizeWithRef(arr, refArr) {
+  const valid = (refArr || []).filter(
+    (v) => v !== null && v !== undefined && Number.isFinite(Number(v))
+  )
+  if (valid.length === 0) return (arr || []).map(() => null)
+  const min = Math.min(...valid)
+  const max = Math.max(...valid)
+  const span = max - min
+  return (arr || []).map((v) => {
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) return null
+    return span > 0 ? Number((((Number(v) - min) / span) * 100).toFixed(2)) : 50
+  })
+}
+
+function getDeviceBlock(device, timeMode) {
+  if (timeMode === 'daily') return device.dailyStrict || device.weekly
+  if (timeMode === 'monthly') return device.monthlyStrict
+  return device.weekly
+}
+
 function getMetricArrays(block, metric) {
+  if (metric === 'normPct') {
+    return {
+      fluct: normalizeArrayTo100(block.fluctuationPct),
+      trend: normalizeWithRef(block.trendPct, block.fluctuationPct),
+      dryTrend: normalizeWithRef(block.dryTrendPct, block.fluctuationPct),
+      rawFluct: block.fluctuationPct,
+    }
+  }
   if (metric === 'lossKw') {
     return {
       fluct: block.fluctuationKw,
       trend: block.trendKw,
       dryTrend: block.dryTrendKw,
+      rawFluct: block.fluctuationKw,
     }
   }
   if (metric === 'actualKw') {
@@ -47,46 +86,75 @@ function getMetricArrays(block, metric) {
       fluct: block.fluctuationActualKw,
       trend: block.trendActualKw,
       dryTrend: block.dryTrendActualKw,
+      rawFluct: block.fluctuationActualKw,
     }
   }
   return {
     fluct: block.fluctuationPct,
     trend: block.trendPct,
     dryTrend: block.dryTrendPct,
+    rawFluct: block.fluctuationPct,
   }
 }
 
-function SingleInverterTrendCard({ device, color, dates, metric, timeMode, showDryWindow }) {
+function SingleInverterTrendCard({
+  device,
+  color,
+  dates,
+  metric,
+  timeMode,
+  showDryWindow,
+  showWashCurves,
+  showAllDates,
+  customWashDate,
+}) {
   const containerRef = useRef(null)
-  const block = timeMode === 'monthly' ? device.monthlyStrict : device.weekly
+  const chartRef = useRef(null)
+  const block = getDeviceBlock(device, timeMode)
   const ols = block.olsPct
   const dryOls = block.drySeasonOlsPct
-  const unit = metric === 'lossPct' ? '%' : ' kW'
-  const stepUnit = timeMode === 'monthly' ? 'mo' : 'wk'
+  const unit = metric === 'lossPct' || metric === 'normPct' ? '%' : ' kW'
+  const stepUnit = timeMode === 'daily' ? 'day' : timeMode === 'monthly' ? 'mo' : 'wk'
 
   const slopeValue = useMemo(() => {
-    if (metric === 'lossPct') return ols.slope
+    if (metric === 'lossPct' || metric === 'normPct') return ols.slope
     if (metric === 'lossKw') return (ols.slope * device.ratedKw) / 100
     return (-ols.slope * device.ratedKw) / 100
   }, [device.ratedKw, metric, ols.slope])
 
   const drySlopeValue = useMemo(() => {
-    if (metric === 'lossPct') return dryOls.slope
+    if (metric === 'lossPct' || metric === 'normPct') return dryOls.slope
     if (metric === 'lossKw') return (dryOls.slope * device.ratedKw) / 100
     return (-dryOls.slope * device.ratedKw) / 100
   }, [device.ratedKw, dryOls.slope, metric])
 
   const interceptValue = useMemo(() => {
-    if (metric === 'lossPct') return ols.intercept
+    if (metric === 'lossPct' || metric === 'normPct') return ols.intercept
     if (metric === 'lossKw') return (ols.intercept * device.ratedKw) / 100
     return device.ratedKw - (ols.intercept * device.ratedKw) / 100
   }, [device.ratedKw, metric, ols.intercept])
+
+  const effectiveWashDate = useMemo(() => {
+    if (customWashDate) return customWashDate
+    if (device.panelWashDate) return device.panelWashDate
+    const rawPts = dates
+      .map((d, idx) => {
+        const val = block.fluctuationPct?.[idx]
+        if (val === null || val === undefined) return null
+        const iso = d.length === 7 ? `${d}-15` : d
+        const ms = new Date(`${iso}T12:00:00Z`).getTime()
+        return Number.isFinite(ms) ? { timeMs: ms, time: new Date(ms), value: Number(val) } : null
+      })
+      .filter(Boolean)
+    const detected = detectWashDateFromSeries(rawPts, metric === 'actualKw' ? 'power' : 'loss')
+    return detected ? new Date(detected).toISOString().slice(0, 10) : '2026-09-27'
+  }, [block.fluctuationPct, customWashDate, dates, device.panelWashDate, metric])
 
   useEffect(() => {
     if (!containerRef.current) return
 
     const xDates = dates.map((d) => (d.length === 7 ? `${d}-15` : d))
-    const { fluct, trend, dryTrend } = getMetricArrays(block, metric)
+    const { fluct, trend, dryTrend, rawFluct } = getMetricArrays(block, metric)
 
     const fluctLabel = `Actual Fluctuations (${unit.trim()})`
     const trendLabel = `6M Linear Trend (${unit.trim()})`
@@ -112,10 +180,58 @@ function SingleInverterTrendCard({ device, color, dates, metric, timeMode, showD
       colors[dryLabel] = AMBER_DRY_COLOR
     }
 
+    const washGridLines = []
+    if (showWashCurves && effectiveWashDate) {
+      const washMs = new Date(`${effectiveWashDate}T12:00:00Z`).getTime()
+      if (Number.isFinite(washMs)) {
+        const pts = xDates.map((iso, idx) => {
+          const v = fluct[idx]
+          const ms = new Date(`${iso}T12:00:00Z`).getTime()
+          return {
+            timeMs: ms,
+            time: new Date(ms),
+            value: v === null || v === undefined ? null : Number(v),
+          }
+        })
+        const validPts = pts.filter((p) => p.value !== null && Number.isFinite(p.value))
+        if (validPts.length >= 2) {
+          const { before, after } = computeWashSplitCurves(validPts, washMs)
+          const beforeByMs = new Map(before.map((p) => [p.timeMs, p.value]))
+          const afterByMs = new Map(after.map((p) => [p.timeMs, p.value]))
+          columns.push([
+            'Trend before wash',
+            ...pts.map((p) => (beforeByMs.has(p.timeMs) ? beforeByMs.get(p.timeMs) : null)),
+          ])
+          columns.push([
+            'Trend after wash',
+            ...pts.map((p) => (afterByMs.has(p.timeMs) ? afterByMs.get(p.timeMs) : null)),
+          ])
+          types['Trend before wash'] = 'spline'
+          types['Trend after wash'] = 'spline'
+          colors['Trend before wash'] = WASH_BEFORE_COLOR
+          colors['Trend after wash'] = WASH_AFTER_COLOR
+          washGridLines.push({ value: new Date(washMs), text: 'Panels washed', position: 'end' })
+        }
+      }
+    }
+
+    const xAxisConfig = buildReadingDateXAxis({
+      dateValues: xDates,
+      showAllDates,
+      label:
+        timeMode === 'daily'
+          ? 'All Server Reading Dates'
+          : timeMode === 'monthly'
+            ? 'Monthly Dates'
+            : 'Weekly Dates',
+      format: timeMode === 'monthly' ? '%Y-%m' : '%Y-%m-%d',
+      compact: true,
+    })
+
     const chart = c3.generate({
       bindto: containerRef.current,
-      size: { height: 255 },
-      padding: { top: 12, right: 24, bottom: 28, left: 56 },
+      size: { height: showAllDates ? 285 : 255 },
+      padding: { top: 12, right: 24, bottom: showAllDates ? 52 : 28, left: 56 },
       data: {
         x: 'x',
         xFormat: '%Y-%m-%d',
@@ -127,47 +243,77 @@ function SingleInverterTrendCard({ device, color, dates, metric, timeMode, showD
         connectNull: true,
       },
       axis: {
-        x: {
-          type: 'timeseries',
-          tick: {
-            format: timeMode === 'monthly' ? '%Y-%m' : '%Y-%m-%d',
-            count: timeMode === 'monthly' ? 7 : 6,
-            fit: true,
-          },
-        },
+        x: xAxisConfig,
         y: {
           min: 0,
+          max: metric === 'normPct' ? 100 : undefined,
           padding: { top: 16, bottom: 0 },
           label: {
             text:
-              metric === 'lossPct'
-                ? 'Dust Loss (%)'
-                : metric === 'lossKw'
-                  ? 'Power Lost (kW)'
-                  : 'Actual Peak (kW)',
+              metric === 'normPct'
+                ? 'Normalized Loss (0–100%)'
+                : metric === 'lossPct'
+                  ? 'Dust Loss (%)'
+                  : metric === 'lossKw'
+                    ? 'Power Lost (kW)'
+                    : 'Actual Peak (kW)',
             position: 'outer-middle',
           },
           tick: {
             format: (v) =>
-              metric === 'lossPct' ? `${Number(v).toFixed(1)}%` : `${Number(v).toFixed(1)} kW`,
+              metric === 'lossPct' || metric === 'normPct'
+                ? `${Number(v).toFixed(1)}%`
+                : `${Number(v).toFixed(1)} kW`,
           },
         },
       },
       point: {
         show: true,
-        r: (d) => (d.id === fluctLabel ? 3.2 : 0),
+        r: (d) => (d.id === fluctLabel ? (timeMode === 'daily' ? 2.2 : 3.2) : 0),
         focus: { expand: { r: 5 } },
       },
-      grid: { y: { show: true } },
+      grid: {
+        x: { lines: washGridLines },
+        y: { show: true },
+      },
       legend: { show: true },
+      zoom: { enabled: true, rescale: true },
       transition: { duration: 0 },
-      tooltip: { grouped: true },
+      tooltip: {
+        grouped: true,
+        format: {
+          value: (value, ratio, id, index) => {
+            if (value === null || value === undefined) return 'N/A'
+            if (metric === 'normPct' && id === fluctLabel) {
+              const rawVal = rawFluct?.[index]
+              if (rawVal !== null && rawVal !== undefined) {
+                return `${Number(value).toFixed(1)}% norm (Raw: ${Number(rawVal).toFixed(1)}% loss)`
+              }
+            }
+            return metric === 'lossPct' || metric === 'normPct'
+              ? `${Number(value).toFixed(1)}%`
+              : `${Number(value).toFixed(2)} kW`
+          },
+        },
+      },
     })
 
+    chartRef.current = chart
     return () => {
       chart.destroy()
+      chartRef.current = null
     }
-  }, [block, dates, metric, showDryWindow, timeMode, unit])
+  }, [
+    block,
+    dates,
+    effectiveWashDate,
+    metric,
+    showAllDates,
+    showDryWindow,
+    showWashCurves,
+    timeMode,
+    unit,
+  ])
 
   return (
     <article className="analytics-card dilmah-single-card dilmah-trend-single-card">
@@ -218,7 +364,10 @@ function SingleInverterTrendCard({ device, color, dates, metric, timeMode, showD
         </div>
       </dl>
 
-      <div ref={containerRef} className="c3-chart" />
+      <div className="c3-chart-wrap">
+        <ChartZoomToolbar chartRef={chartRef} compact />
+        <div ref={containerRef} className="c3-chart" />
+      </div>
     </article>
   )
 }
@@ -227,12 +376,16 @@ export default function DilmahDustTrendAnalysisCard() {
   const [chartStyle, setChartStyle] = useState('all10_trends') // 'all10_trends' | 'fleet_fluct_vs_trend'
   const [showFluctOverlay, setShowFluctOverlay] = useState(true)
   const [showDryWindow, setShowDryWindow] = useState(true)
-  const [timeMode, setTimeMode] = useState('weekly') // 'weekly' | 'monthly'
-  const [metric, setMetric] = useState('lossPct') // 'lossPct' | 'lossKw' | 'actualKw'
+  const [timeMode, setTimeMode] = useState('daily') // 'daily' | 'weekly' | 'monthly'
+  const [metric, setMetric] = useState('normPct') // 'normPct' | 'lossPct' | 'lossKw' | 'actualKw'
   const [locationFilter, setLocationFilter] = useState('ALL')
   const [maxInverterCount, setMaxInverterCount] = useState(10)
+  const [showWashCurves, setShowWashCurves] = useState(true)
+  const [showAllDates, setShowAllDates] = useState(true)
+  const [customWashDate, setCustomWashDate] = useState('')
 
   const mainTrendChartRef = useRef(null)
+  const mainTrendChartInstanceRef = useRef(null)
 
   const filteredDevices = useMemo(() => {
     const sliced = trendData.devices.slice(0, maxInverterCount)
@@ -240,26 +393,38 @@ export default function DilmahDustTrendAnalysisCard() {
     return sliced.filter((d) => d.locationKey === locationFilter)
   }, [locationFilter, maxInverterCount])
 
-  const activeDates = timeMode === 'monthly' ? trendData.months : trendData.dates
-  const stepUnit = timeMode === 'monthly' ? 'mo' : 'wk'
-  const unitLabel = metric === 'lossPct' ? '%' : ' kW'
+  const activeDates = useMemo(() => {
+    if (timeMode === 'daily') return trendData.dailyDates || trendData.dates
+    if (timeMode === 'monthly') return trendData.months
+    return trendData.dates
+  }, [timeMode])
+  const stepUnit = timeMode === 'daily' ? 'day' : timeMode === 'monthly' ? 'mo' : 'wk'
+  const unitLabel = metric === 'lossPct' || metric === 'normPct' ? '%' : ' kW'
 
   const fleetAggregate = useMemo(() => {
     const len = activeDates.length
-    const dryLen = timeMode === 'monthly' ? 5 : 18
+    const dryLen = timeMode === 'daily' ? 128 : timeMode === 'monthly' ? 5 : 18
     const fluctSeries = Array.from({ length: len }, (_, idx) => {
       const vals = filteredDevices
         .map((d) => {
-          const b = timeMode === 'monthly' ? d.monthlyStrict : d.weekly
+          const b = getDeviceBlock(d, timeMode)
           const arr = getMetricArrays(b, metric).fluct
           return arr[idx]
         })
         .filter((v) => v !== null && v !== undefined)
       if (vals.length === 0) return null
-      if (metric === 'lossPct') {
+      if (metric === 'lossPct' || metric === 'normPct') {
         return Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2))
       }
       return Number(vals.reduce((a, b) => a + b, 0).toFixed(2))
+    })
+
+    const rawLossSeries = Array.from({ length: len }, (_, idx) => {
+      const vals = filteredDevices
+        .map((d) => getDeviceBlock(d, timeMode).fluctuationPct?.[idx])
+        .filter((v) => v !== null && v !== undefined)
+      if (vals.length === 0) return null
+      return Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2))
     })
 
     const fitSimple = (arr) => {
@@ -298,8 +463,45 @@ export default function DilmahDustTrendAnalysisCard() {
       i < dryLen && v !== null ? Number((dryFit.slope * i + dryFit.intercept).toFixed(2)) : null
     )
 
-    return { fluctSeries, trendSeries, drySeries, fullFit, dryFit }
+    return { fluctSeries, rawLossSeries, trendSeries, drySeries, fullFit, dryFit }
   }, [activeDates.length, filteredDevices, metric, timeMode])
+
+  const effectiveMainWashDate = useMemo(() => {
+    if (customWashDate) return customWashDate
+    if (filteredDevices.length === 1 && filteredDevices[0].panelWashDate) {
+      return filteredDevices[0].panelWashDate
+    }
+    const pts = activeDates
+      .map((d, idx) => {
+        const val = fleetAggregate.fluctSeries[idx]
+        if (val === null || val === undefined) return null
+        const iso = d.length === 7 ? `${d}-15` : d
+        const ms = new Date(`${iso}T12:00:00Z`).getTime()
+        return Number.isFinite(ms) ? { timeMs: ms, time: new Date(ms), value: Number(val) } : null
+      })
+      .filter(Boolean)
+    const detected = detectWashDateFromSeries(pts, metric === 'actualKw' ? 'power' : 'loss')
+    return detected ? new Date(detected).toISOString().slice(0, 10) : filteredDevices[0]?.panelWashDate || '2026-09-27'
+  }, [activeDates, customWashDate, filteredDevices, fleetAggregate.fluctSeries, metric])
+
+  const handleDownloadCsv = () => {
+    const headers = [
+      'Server Reading Date',
+      'Fleet Mean Value',
+      'Fleet Mean Raw Dust Loss (%)',
+      ...filteredDevices.map((d) => `#${d.index} ${d.shortName}`),
+    ]
+    const rows = activeDates.map((d, idx) => [
+      d,
+      fleetAggregate.fluctSeries[idx] ?? '',
+      fleetAggregate.rawLossSeries[idx] ?? '',
+      ...filteredDevices.map((dev) => {
+        const arr = getMetricArrays(getDeviceBlock(dev, timeMode), metric).fluct
+        return arr[idx] ?? ''
+      }),
+    ])
+    downloadCsvFile(`dilmah-dust-trend-${timeMode}-${metric}.csv`, headers, rows)
+  }
 
   useEffect(() => {
     if (!mainTrendChartRef.current) return
@@ -331,17 +533,17 @@ export default function DilmahDustTrendAnalysisCard() {
     } else {
       filteredDevices.forEach((dev) => {
         const color = INVERTER_COLORS[(dev.index - 1) % INVERTER_COLORS.length]
-        const block = timeMode === 'monthly' ? dev.monthlyStrict : dev.weekly
+        const block = getDeviceBlock(dev, timeMode)
         const { fluct, trend } = getMetricArrays(block, metric)
         const ols = block.olsPct
         const slopeVal =
-          metric === 'lossPct'
+          metric === 'lossPct' || metric === 'normPct'
             ? ols.slope
             : metric === 'lossKw'
               ? (ols.slope * dev.ratedKw) / 100
               : (-ols.slope * dev.ratedKw) / 100
 
-        const trendLabel = `#${dev.index} ${dev.shortName} Trend (${formatSigned(slopeVal, 2)}${unitLabel}/${stepUnit})`
+        const trendLabel = `#${dev.index} ${dev.shortName} Trend (${formatSigned(slopeVal, timeMode === 'daily' ? 3 : 2)}${unitLabel}/${stepUnit})`
         columns.push([trendLabel, ...trend])
         types[trendLabel] = 'line'
         colors[trendLabel] = color
@@ -356,17 +558,65 @@ export default function DilmahDustTrendAnalysisCard() {
       })
     }
 
+    const washGridLines = []
+    if (showWashCurves && effectiveMainWashDate) {
+      const washMs = new Date(`${effectiveMainWashDate}T12:00:00Z`).getTime()
+      if (Number.isFinite(washMs)) {
+        const pts = xDates.map((iso, idx) => {
+          const v = fleetAggregate.fluctSeries[idx]
+          const ms = new Date(`${iso}T12:00:00Z`).getTime()
+          return {
+            timeMs: ms,
+            time: new Date(ms),
+            value: v === null || v === undefined ? null : Number(v),
+          }
+        })
+        const validPts = pts.filter((p) => p.value !== null && Number.isFinite(p.value))
+        if (validPts.length >= 2) {
+          const { before, after } = computeWashSplitCurves(validPts, washMs)
+          const beforeByMs = new Map(before.map((p) => [p.timeMs, p.value]))
+          const afterByMs = new Map(after.map((p) => [p.timeMs, p.value]))
+          columns.push([
+            'Trend before wash',
+            ...pts.map((p) => (beforeByMs.has(p.timeMs) ? beforeByMs.get(p.timeMs) : null)),
+          ])
+          columns.push([
+            'Trend after wash',
+            ...pts.map((p) => (afterByMs.has(p.timeMs) ? afterByMs.get(p.timeMs) : null)),
+          ])
+          types['Trend before wash'] = 'spline'
+          types['Trend after wash'] = 'spline'
+          colors['Trend before wash'] = WASH_BEFORE_COLOR
+          colors['Trend after wash'] = WASH_AFTER_COLOR
+          washGridLines.push({ value: new Date(washMs), text: 'Panels washed', position: 'end' })
+        }
+      }
+    }
+
     const yAxisLabel =
-      metric === 'lossPct'
-        ? 'Trended vs. Actual Dust Power Loss (% of Rated Capacity)'
-        : metric === 'lossKw'
-          ? 'Trended vs. Actual Power Lost (kW)'
-          : 'Trended vs. Actual Soiled Peak Power (kW)'
+      metric === 'normPct'
+        ? 'Normalized Trended vs. Actual Dust Loss (0–100%)'
+        : metric === 'lossPct'
+          ? 'Trended vs. Actual Dust Power Loss (% of Rated Capacity)'
+          : metric === 'lossKw'
+            ? 'Trended vs. Actual Power Lost (kW)'
+            : 'Trended vs. Actual Soiled Peak Power (kW)'
+
+    const xAxisConfig = buildReadingDateXAxis({
+      dateValues: xDates,
+      showAllDates,
+      label:
+        timeMode === 'daily'
+          ? `All ${xDates.length} Server Reading Dates (May – November 2026)`
+          : '6-Month Server Telemetry Timeline (May – November 2026)',
+      format: timeMode === 'monthly' ? '%Y-%m' : '%Y-%m-%d',
+      compact: false,
+    })
 
     const chart = c3.generate({
       bindto: mainTrendChartRef.current,
-      size: { height: 420 },
-      padding: { top: 16, right: 32, bottom: 28, left: 68 },
+      size: { height: showAllDates ? 450 : 420 },
+      padding: { top: 16, right: 32, bottom: showAllDates ? 58 : 28, left: 68 },
       data: {
         x: 'x',
         xFormat: '%Y-%m-%d',
@@ -379,21 +629,10 @@ export default function DilmahDustTrendAnalysisCard() {
         connectNull: true,
       },
       axis: {
-        x: {
-          type: 'timeseries',
-          label: {
-            text: '6-Month Server Telemetry Timeline (May – November 2026)',
-            position: 'outer-center',
-          },
-          tick: {
-            format: timeMode === 'monthly' ? '%Y-%m' : '%Y-%m-%d',
-            count: timeMode === 'monthly' ? 7 : 9,
-            fit: true,
-          },
-        },
+        x: xAxisConfig,
         y: {
           min: 0,
-          max: metric === 'lossPct' ? 65 : undefined,
+          max: metric === 'normPct' ? 100 : metric === 'lossPct' ? 65 : undefined,
           padding: { top: 18, bottom: 0 },
           label: {
             text: yAxisLabel,
@@ -401,7 +640,9 @@ export default function DilmahDustTrendAnalysisCard() {
           },
           tick: {
             format: (v) =>
-              metric === 'lossPct' ? `${Number(v).toFixed(1)}%` : `${Number(v).toFixed(1)} kW`,
+              metric === 'lossPct' || metric === 'normPct'
+                ? `${Number(v).toFixed(1)}%`
+                : `${Number(v).toFixed(1)} kW`,
           },
         },
       },
@@ -409,29 +650,62 @@ export default function DilmahDustTrendAnalysisCard() {
         show: true,
         r: (d) => {
           if (chartStyle === 'fleet_fluct_vs_trend') {
-            return d.id.includes('Actual') ? 3.6 : 0
+            return d.id.includes('Actual') ? (timeMode === 'daily' ? 2.4 : 3.6) : 0
           }
-          return d.id.endsWith('Actual') ? 2.6 : 0
+          return d.id.endsWith('Actual') ? (timeMode === 'daily' ? 2.0 : 2.6) : 0
         },
         focus: { expand: { r: 5 } },
       },
-      grid: { y: { show: true } },
+      grid: {
+        x: { lines: washGridLines },
+        y: { show: true },
+      },
       legend: { show: true, position: 'bottom' },
+      zoom: { enabled: true, rescale: true },
       transition: { duration: 0 },
-      tooltip: { grouped: true },
+      tooltip: {
+        grouped: true,
+        format: {
+          value: (value, ratio, id, index) => {
+            if (value === null || value === undefined) return 'N/A'
+            if (metric === 'normPct') {
+              const rawFleet = fleetAggregate.rawLossSeries[index]
+              if (id.includes('Actual') || id.includes('Fluctuations')) {
+                const matchDev = filteredDevices.find((dev) =>
+                  id.startsWith(`#${dev.index} `)
+                )
+                const rawVal = matchDev
+                  ? getDeviceBlock(matchDev, timeMode).fluctuationPct?.[index]
+                  : rawFleet
+                if (rawVal !== null && rawVal !== undefined) {
+                  return `${Number(value).toFixed(1)}% norm (Raw: ${Number(rawVal).toFixed(1)}% loss)`
+                }
+              }
+            }
+            return metric === 'lossPct' || metric === 'normPct'
+              ? `${Number(value).toFixed(1)}%`
+              : `${Number(value).toFixed(2)} kW`
+          },
+        },
+      },
     })
 
+    mainTrendChartInstanceRef.current = chart
     return () => {
       chart.destroy()
+      mainTrendChartInstanceRef.current = null
     }
   }, [
     activeDates,
     chartStyle,
+    effectiveMainWashDate,
     filteredDevices,
     fleetAggregate,
     metric,
+    showAllDates,
     showDryWindow,
     showFluctOverlay,
+    showWashCurves,
     stepUnit,
     timeMode,
     unitLabel,
@@ -476,6 +750,13 @@ export default function DilmahDustTrendAnalysisCard() {
         <div className="analytics-scale-toggle" role="group" aria-label="Server data resolution">
           <button
             type="button"
+            aria-pressed={timeMode === 'daily'}
+            onClick={() => setTimeMode('daily')}
+          >
+            Daily All Dates ({(trendData.dailyDates || []).length} Server Dates)
+          </button>
+          <button
+            type="button"
             aria-pressed={timeMode === 'weekly'}
             onClick={() => setTimeMode('weekly')}
           >
@@ -489,6 +770,35 @@ export default function DilmahDustTrendAnalysisCard() {
             Monthly Server Series (7 Mos BSON + RCA)
           </button>
         </div>
+
+        <label className="wash-toggle-check">
+          <input
+            type="checkbox"
+            checked={showWashCurves}
+            onChange={(e) => setShowWashCurves(e.target.checked)}
+          />
+          <span>Show wash trend curves</span>
+        </label>
+
+        {showWashCurves && (
+          <label className="wash-date-inline">
+            <span>Wash date:</span>
+            <input
+              type="date"
+              value={effectiveMainWashDate}
+              onChange={(e) => setCustomWashDate(e.target.value)}
+            />
+          </label>
+        )}
+
+        <label className="wash-toggle-check">
+          <input
+            type="checkbox"
+            checked={showAllDates}
+            onChange={(e) => setShowAllDates(e.target.checked)}
+          />
+          <span>Point all reading dates</span>
+        </label>
 
         {chartStyle === 'all10_trends' ? (
           <button
@@ -509,10 +819,21 @@ export default function DilmahDustTrendAnalysisCard() {
             📈 Dry-Season Build-Up Slope (May–Sep): {showDryWindow ? 'ON' : 'OFF'}
           </button>
         )}
+
+        <button type="button" className="analytics-download-btn" onClick={handleDownloadCsv}>
+          Download CSV
+        </button>
       </div>
 
       <div className="dilmah-controls-bar">
         <div className="analytics-scale-toggle" role="group" aria-label="Trend metric selector">
+          <button
+            type="button"
+            aria-pressed={metric === 'normPct'}
+            onClick={() => setMetric('normPct')}
+          >
+            Normalized (0–100% + Raw Tooltip)
+          </button>
           <button
             type="button"
             aria-pressed={metric === 'lossPct'}
@@ -627,7 +948,10 @@ export default function DilmahDustTrendAnalysisCard() {
       </dl>
 
       <div className="analytics-card__body analytics-main-card__body">
-        <div ref={mainTrendChartRef} className="c3-chart" />
+        <div className="c3-chart-wrap">
+          <ChartZoomToolbar chartRef={mainTrendChartInstanceRef} />
+          <div ref={mainTrendChartRef} className="c3-chart" />
+        </div>
         <p className="analytics-card__note">
           <strong>100% Server-Only Trend Interpretation:</strong> Computed strictly from{' '}
           <strong>{(trendData.totalBsonRecordsTop10 ?? 15581054).toLocaleString()}</strong> raw{' '}
@@ -663,47 +987,49 @@ export default function DilmahDustTrendAnalysisCard() {
           <tbody>
             {filteredDevices.map((dev) => {
               const color = INVERTER_COLORS[(dev.index - 1) % INVERTER_COLORS.length]
-              const b = timeMode === 'monthly' ? dev.monthlyStrict : dev.weekly
+              const b = getDeviceBlock(dev, timeMode)
               const o = b.olsPct
               const dryO = b.drySeasonOlsPct
               const mVal =
-                metric === 'lossPct'
+                metric === 'lossPct' || metric === 'normPct'
                   ? o.slope
                   : metric === 'lossKw'
                     ? (o.slope * dev.ratedKw) / 100
                     : (-o.slope * dev.ratedKw) / 100
               const dryMVal =
-                metric === 'lossPct'
+                metric === 'lossPct' || metric === 'normPct'
                   ? dryO.slope
                   : metric === 'lossKw'
                     ? (dryO.slope * dev.ratedKw) / 100
                     : (-dryO.slope * dev.ratedKw) / 100
               const bVal =
-                metric === 'lossPct'
+                metric === 'lossPct' || metric === 'normPct'
                   ? o.intercept
                   : metric === 'lossKw'
                     ? (o.intercept * dev.ratedKw) / 100
                     : dev.ratedKw - (o.intercept * dev.ratedKw) / 100
               const startV =
-                metric === 'lossPct'
+                metric === 'lossPct' || metric === 'normPct'
                   ? o.startVal
                   : metric === 'lossKw'
                     ? (o.startVal * dev.ratedKw) / 100
                     : dev.ratedKw - (o.startVal * dev.ratedKw) / 100
               const endV =
-                metric === 'lossPct'
+                metric === 'lossPct' || metric === 'normPct'
                   ? o.endVal
                   : metric === 'lossKw'
                     ? (o.endVal * dev.ratedKw) / 100
                     : dev.ratedKw - (o.endVal * dev.ratedKw) / 100
               const meanV =
-                metric === 'lossPct'
+                metric === 'lossPct' || metric === 'normPct'
                   ? o.mean
                   : metric === 'lossKw'
                     ? (o.mean * dev.ratedKw) / 100
                     : dev.ratedKw - (o.mean * dev.ratedKw) / 100
               const stdV =
-                metric === 'lossPct' ? o.stdResidual : (o.stdResidual * dev.ratedKw) / 100
+                metric === 'lossPct' || metric === 'normPct'
+                  ? o.stdResidual
+                  : (o.stdResidual * dev.ratedKw) / 100
 
               return (
                 <tr key={dev.id}>
@@ -721,7 +1047,12 @@ export default function DilmahDustTrendAnalysisCard() {
                   <td>{dev.ratedKw} kW</td>
                   <td>
                     {dev.bsonTotalRecords.toLocaleString()} BSON • {dev.dustAlerts6M} RCA (
-                    {timeMode === 'monthly' ? `${o.n}/7 mos` : `${o.n}/27 wks`})
+                    {timeMode === 'daily'
+                      ? `${o.n}/${activeDates.length} days`
+                      : timeMode === 'monthly'
+                        ? `${o.n}/7 mos`
+                        : `${o.n}/27 wks`}
+                    )
                   </td>
                   <td className="dilmah-trend-mono">
                     y = {formatSigned(mVal, 2)}t + {bVal.toFixed(1)}
@@ -776,6 +1107,9 @@ export default function DilmahDustTrendAnalysisCard() {
               metric={metric}
               timeMode={timeMode}
               showDryWindow={showDryWindow}
+              showWashCurves={showWashCurves}
+              showAllDates={showAllDates}
+              customWashDate={customWashDate}
             />
           ))}
         </div>
